@@ -99,11 +99,12 @@ function stripHtmlTagsKeepText(s: string): string {
 /** True for lines that are nothing but badges/images (shields.io rows etc.). */
 function isBadgeOrImageLine(line: string): boolean {
   if (!/!\[|<img\b/i.test(line)) return false;
-  const rest = line
-    .replace(/\[\s*!\[[^\]]*\]\([^)]*\)\s*\]\([^)]*\)/g, "") // [![alt](img)](link)
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "") // ![alt](img)
-    .replace(/<img\b[^>]*\/?>/gi, "")
-    .trim();
+  // Strip tags via scanner (not /<img…>/ replace — CodeQL incomplete-sanitization).
+  const rest = stripHtmlTagsKeepText(
+    line
+      .replace(/\[\s*!\[[^\]]*\]\([^)]*\)\s*\]\([^)]*\)/g, "") // [![alt](img)](link)
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ""), // ![alt](img)
+  ).trim();
   return rest === "" || /^[\s|:.•·\-–—]*$/.test(rest);
 }
 
