@@ -43,14 +43,8 @@ export function markdownToPlain(md: string): string {
     kept.push(line);
   }
 
-  // Pass 2 — whole-text cleanups that may span lines.
-  // Strip closed and unclosed HTML comments (CodeQL js/incomplete-multi-character-sanitization).
-  let noComments = kept.join("\n");
-  for (let i = 0; i < 8 && noComments.includes("<!--"); i++) {
-    const next = noComments.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*/g, "");
-    if (next === noComments) break;
-    noComments = next;
-  }
+  // Pass 2 — strip HTML comments without nested-regex (CodeQL js/incomplete-multi-character-sanitization).
+  const noComments = stripHtmlComments(kept.join("\n"));
 
   // Pass 3 — per-line: drop badge/image-only + reference-definition lines,
   // then unwrap the markdown syntax on what is left.
@@ -60,6 +54,46 @@ export function markdownToPlain(md: string): string {
     .map(transformLine);
 
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Remove HTML comments by scanning — never leave a residual `<!--` (CodeQL). */
+function stripHtmlComments(s: string): string {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const start = s.indexOf("<!--", i);
+    if (start < 0) {
+      out += s.slice(i);
+      break;
+    }
+    out += s.slice(i, start);
+    const end = s.indexOf("-->", start + 4);
+    if (end < 0) break; // unclosed: drop the rest
+    i = end + 3;
+  }
+  // Residual markers cannot survive a literal split (no regex backtracking).
+  return out.split("<!--").join("").split("-->").join("");
+}
+
+/**
+ * Remove HTML tags while keeping inner text. Scan for `<`…`>` rather than a
+ * nested regex so `<script` cannot survive (CodeQL js/incomplete-multi-character-sanitization).
+ */
+function stripHtmlTagsKeepText(s: string): string {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    if (s.charCodeAt(i) === 60 /* < */) {
+      const close = s.indexOf(">", i + 1);
+      if (close < 0) break; // unclosed tag: drop the rest
+      i = close + 1;
+      continue;
+    }
+    out += s[i];
+    i += 1;
+  }
+  // No residual `<` — literal split, not a regex replace of a multi-char sequence.
+  return out.split("<").join("");
 }
 
 /** True for lines that are nothing but badges/images (shields.io rows etc.). */
@@ -80,18 +114,14 @@ function isLinkDefinitionLine(line: string): boolean {
 
 /** Unwrap inline markdown/HTML on a single line, keeping human text. */
 function transformLine(line: string): string {
-  return line
+  // Autolinks first (keep the URL text), then strip tags without nested regex.
+  const plain = stripHtmlTagsKeepText(line.replace(/<(https?:\/\/[^>\s]+)>/g, "$1"));
+  return plain
     .replace(/\[\s*!\[([^\]]*)\]\([^)]*\)\s*\]\([^)]*\)/g, "$1") // linked image → alt
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // image → alt text
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // [text](url) → text
     .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1") // [text][ref] → text
-    .replace(/<(https?:\/\/[^>\s]+)>/g, "$1") // autolink → bare URL
-    // Drop tags repeatedly, then any leftover `<` so `<script` cannot survive.
-    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
-    .replace(/<\/?[a-zA-Z][^>]*/g, "")
-    .replace(/</g, "")
     .replace(/`([^`]*)`/g, "$1") // inline code → content
-
     .replace(/\*\*([^*]+)\*\*/g, "$1") // **bold**
     .replace(/__([^_]+)__/g, "$1") // __bold__
     .replace(/~~([^~]+)~~/g, "$1") // ~~strike~~
