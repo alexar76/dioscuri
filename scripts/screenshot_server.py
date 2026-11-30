@@ -16,6 +16,7 @@ Env:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import re
@@ -23,6 +24,7 @@ import struct
 import sys
 import zlib
 from typing import Annotated
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field, HttpUrl
@@ -36,6 +38,14 @@ MIN_PNG_BYTES = 50_000
 MAX_BLANK_RATIO = 0.92
 MAX_DARK_RATIO = 0.78
 MIN_VISIBLE_TEXT = 35
+
+# Sidecar is a demo helper — only fetch public AICOM landings / local previews.
+_ALLOWED_HOST_EXACT = frozenset({"localhost", "127.0.0.1", "::1"})
+_ALLOWED_HOST_SUFFIXES = (
+    ".modelmarket.dev",
+    ".magic-ai-factory.com",
+    ".aimarket.dev",
+)
 
 
 class CaptureRequest(BaseModel):
@@ -51,13 +61,40 @@ def parse_viewport(vp: str) -> tuple[int, int]:
     return int(m.group(1)), int(m.group(2))
 
 
+def assert_capture_url_allowed(url: str) -> None:
+    """Reject SSRF targets (metadata IPs, arbitrary hosts) before any HTTP fetch."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=422, detail="only http(s) demo URLs are allowed")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        raise HTTPException(status_code=422, detail="demo URL missing host")
+    if host in _ALLOWED_HOST_EXACT:
+        return
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise HTTPException(status_code=422, detail="demo URL host is not allowlisted")
+        raise HTTPException(status_code=422, detail="raw IP demo URLs are not allowlisted")
+    if any(host == suf.lstrip(".") or host.endswith(suf) for suf in _ALLOWED_HOST_SUFFIXES):
+        return
+    raise HTTPException(status_code=422, detail="demo URL host is not allowlisted")
+
+
 async def preflight(url: str) -> None:
     import httpx
 
     if "**" in url:
         raise HTTPException(status_code=422, detail="demo URL contains invalid characters")
-    async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+    assert_capture_url_allowed(url)
+    # No automatic redirects — a 30x to an internal host would bypass the allowlist.
+    async with httpx.AsyncClient(follow_redirects=False, timeout=20.0) as client:
         res = await client.get(url)
+        if res.is_redirect:
+            raise HTTPException(status_code=502, detail="demo URL redirected; refusing follow")
         if res.status_code >= 400:
             raise HTTPException(status_code=502, detail=f"demo URL returned HTTP {res.status_code}")
         body = (res.text or "")[:4000].lower()
