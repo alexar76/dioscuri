@@ -84,15 +84,34 @@ def assert_capture_url_allowed(url: str) -> None:
     raise HTTPException(status_code=422, detail="demo URL host is not allowlisted")
 
 
+def _allowlisted_request_url(url: str) -> str:
+    """Rebuild the request URL from allowlisted components only (CodeQL py/full-ssrf)."""
+    assert_capture_url_allowed(url)
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    scheme = "http" if host in _ALLOWED_HOST_EXACT else "https"
+    path = parsed.path or "/"
+    if "\\" in path or path.startswith("//"):
+        raise HTTPException(status_code=422, detail="demo URL path is not allowlisted")
+    query = parsed.query or ""
+    if any(ch in query for ch in ("@", "\\")):
+        raise HTTPException(status_code=422, detail="demo URL query is not allowlisted")
+    built = f"{scheme}://{host}{path}"
+    if query:
+        built = f"{built}?{query}"
+    assert_capture_url_allowed(built)
+    return built
+
+
 async def preflight(url: str) -> None:
     import httpx
 
     if "**" in url:
         raise HTTPException(status_code=422, detail="demo URL contains invalid characters")
-    assert_capture_url_allowed(url)
+    safe_url = _allowlisted_request_url(url)
     # No automatic redirects — a 30x to an internal host would bypass the allowlist.
     async with httpx.AsyncClient(follow_redirects=False, timeout=20.0) as client:
-        res = await client.get(url)
+        res = await client.get(safe_url)
         if res.is_redirect:
             raise HTTPException(status_code=502, detail="demo URL redirected; refusing follow")
         if res.status_code >= 400:
@@ -178,11 +197,12 @@ async def page_has_visible_content(page) -> None:
 async def capture_png(url: str, width: int, height: int, wait_ms: int) -> bytes:
     from playwright.async_api import async_playwright
 
+    safe_url = _allowlisted_request_url(url)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
             page = await browser.new_page(viewport={"width": width, "height": height})
-            await page.goto(url, wait_until="networkidle", timeout=60_000)
+            await page.goto(safe_url, wait_until="networkidle", timeout=60_000)
             await page.wait_for_timeout(wait_ms)
             await page_has_visible_content(page)
             png = await page.screenshot(type="png", full_page=False)

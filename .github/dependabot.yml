@@ -39,3 +39,6 @@ updates:
   directories:
   - /
   - /**/*
+  exclude-paths:
+  - docs/evidence/**
+  - artifacts/**

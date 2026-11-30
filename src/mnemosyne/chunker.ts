@@ -44,7 +44,13 @@ export function markdownToPlain(md: string): string {
   }
 
   // Pass 2 — whole-text cleanups that may span lines.
-  const noComments = kept.join("\n").replace(/<!--[\s\S]*?-->/g, "");
+  // Strip closed and unclosed HTML comments (CodeQL js/incomplete-multi-character-sanitization).
+  let noComments = kept.join("\n");
+  for (let i = 0; i < 8 && noComments.includes("<!--"); i++) {
+    const next = noComments.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*/g, "");
+    if (next === noComments) break;
+    noComments = next;
+  }
 
   // Pass 3 — per-line: drop badge/image-only + reference-definition lines,
   // then unwrap the markdown syntax on what is left.
@@ -80,8 +86,12 @@ function transformLine(line: string): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // [text](url) → text
     .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1") // [text][ref] → text
     .replace(/<(https?:\/\/[^>\s]+)>/g, "$1") // autolink → bare URL
-    .replace(/<\/?[a-zA-Z][^>]*>/g, "") // HTML tags
+    // Drop tags repeatedly, then any leftover `<` so `<script` cannot survive.
+    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
+    .replace(/<\/?[a-zA-Z][^>]*/g, "")
+    .replace(/</g, "")
     .replace(/`([^`]*)`/g, "$1") // inline code → content
+
     .replace(/\*\*([^*]+)\*\*/g, "$1") // **bold**
     .replace(/__([^_]+)__/g, "$1") // __bold__
     .replace(/~~([^~]+)~~/g, "$1") // ~~strike~~
