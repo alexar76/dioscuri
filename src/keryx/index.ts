@@ -115,8 +115,7 @@ export class Keryx {
    * One line for a new blog article (src/keryx/blog.ts): its title and its link, nothing else. The
    * title is shortened, never the link, so the whole post fits Bluesky's 300 graphemes.
    */
-  composeBlogPost(post: { title: string; url: string }): string {
-    const head = "✎ New on the blog: ";
+  composeBlogPost(post: { title: string; url: string }, head = "✎ New on the blog: "): string {
     const room = Math.max(40, BLOG_POST_MAX_CHARS - head.length - 1 - post.url.length);
     // "..." rather than "…": prepareUntrusted normalises to NFKC, which spells the ellipsis out anyway.
     const title = [...post.title].length > room ? [...post.title].slice(0, room - 3).join("").trimEnd() + "..." : post.title;

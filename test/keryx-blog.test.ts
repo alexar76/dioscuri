@@ -156,3 +156,40 @@ describe("Keryx.composeBlogPost", () => {
     expect(text).toContain("...");
   });
 });
+
+describe("a second feed of numbers (KERYX_NUMBERS_FEED_URL)", () => {
+  const WEEKLY = "https://histor.test/weekly/feed.xml";
+  const weekly = (...slugs: string[]): string =>
+    `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><id>${WEEKLY}</id><title>t</title>` +
+    `<link rel="self" type="application/atom+xml" href="${WEEKLY}"/>` +
+    slugs.map((s) => `<entry><id>https://histor.test/weekly/${s}</id><title>MCP tool definitions, week ${s}: 7,486 servers changed</title>` +
+      `<updated>2026-10-22T00:00:00Z</updated><link rel="alternate" type="text/html" href="https://histor.test/weekly/${s}"/>` +
+      `<summary>s</summary></entry>`).join("") + `</feed>`;
+
+  it("keeps its own state beside the blog relay and posts the title and the link with nothing in front", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keryx-numbers-"));
+    const keryx = new Keryx({ sinks: [], links: {}, log });
+    const blogSink = sink("bluesky");
+    let blogXml = feed(entry("old", "Old", "2026-10-01T00:00:00Z"));
+    const blog = herald(() => blogXml, [blogSink], dir);
+    await blog.pollOnce();
+    blogXml = feed(entry("old", "Old", "2026-10-01T00:00:00Z"), entry("new", "New", "2026-10-22T11:00:00Z"));
+
+    const numbersSink = sink("bluesky");
+    let xml = weekly();
+    const numbers = new BlogHerald({
+      feedUrl: WEEKLY, pollIntervalMin: 60, maxAgeHours: 48, maxPostsPerRun: 1, sinks: [numbersSink],
+      compose: (post) => keryx.composeBlogPost(post, ""), dataDir: dir, stateFile: "keryx-numbers.json", log,
+      now: () => NOW, fetchFn: (async () => new Response(xml, { status: 200 })) as typeof fetch,
+    });
+    await numbers.pollOnce();                     // its own baseline, in its own file
+    xml = weekly("2026-W43");
+    await numbers.pollOnce();
+    await numbers.pollOnce();
+    expect(numbersSink.texts).toEqual(["MCP tool definitions, week 2026-W43: 7,486 servers changed\nhttps://histor.test/weekly/2026-W43"]);
+
+    // The blog relay's baseline is untouched by the other feed: its new article still goes out once.
+    await blog.pollOnce();
+    expect(blogSink.texts).toEqual(["NEW New https://blog.test/blog/new/"]);
+  });
+});

@@ -96,8 +96,10 @@ export class BlogHerald {
     audit?: AuditLog;
     fetchFn?: typeof fetch;
     now?: () => number;
+    /** State file name in dataDir. A second relay (another feed) needs its own. */
+    stateFile?: string;
   }) {
-    this.statePath = join(opts.dataDir, STATE_FILE);
+    this.statePath = join(opts.dataDir, opts.stateFile ?? STATE_FILE);
     this.allowedPrefix = new URL("./", opts.feedUrl).href;
   }
 

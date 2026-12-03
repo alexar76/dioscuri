@@ -372,6 +372,7 @@ async function main(): Promise<void> {
   let devtoTimer: ReturnType<typeof setTimeout> | null = null;
   let keryx: Keryx | undefined;
   let blogHerald: BlogHerald | undefined;
+  let numbersHerald: BlogHerald | undefined;
   if (cfg.tuning.syndication.enabled && !cfg.dryRun) {
     const sinks = armSinks(cfg.syndication, log.child("keryx"));
     if (sinks.length > 0) {
@@ -397,6 +398,27 @@ async function main(): Promise<void> {
         });
         blogHerald.start();
         log.info("KERYX blog relay armed", { feed: blogFeedUrl, sinks: sinks.map((s) => s.name) });
+      }
+
+      // A second Atom feed of the operator's own: pages of numbers that come out on a schedule (a
+      // weekly count, say). Each entry goes out once as its title and its link, with no "new on the
+      // blog" in front. Off unless named; its delivery state is its own file.
+      const numbersFeedUrl = (process.env.KERYX_NUMBERS_FEED_URL ?? "").trim();
+      if (numbersFeedUrl !== "") {
+        numbersHerald = new BlogHerald({
+          feedUrl: numbersFeedUrl,
+          pollIntervalMin: parseInt(process.env.KERYX_NUMBERS_POLL_MINUTES ?? "60", 10),
+          maxAgeHours: parseInt(process.env.KERYX_NUMBERS_MAX_AGE_HOURS ?? "48", 10),
+          maxPostsPerRun: 1,
+          sinks,
+          compose: (post) => activeKeryx.composeBlogPost(post, ""),
+          dataDir: cfg.dataDir,
+          stateFile: "keryx-numbers.json",
+          log: log.child("keryx.numbers"),
+          audit,
+        });
+        numbersHerald.start();
+        log.info("KERYX numbers relay armed", { feed: numbersFeedUrl, sinks: sinks.map((s) => s.name) });
       }
     }
 
@@ -560,6 +582,7 @@ async function main(): Promise<void> {
         bulletinPublisher?.stop();
         heroPublisher?.stop();
         blogHerald?.stop();
+        numbersHerald?.stop();
         await adapters.telegram?.stop();
         await adapters.discord?.stop();
         await health.close();
