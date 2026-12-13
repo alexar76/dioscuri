@@ -207,12 +207,14 @@ export class TelegramAdapter implements ChannelAdapter {
       }
       if (!this.isConfiguredGroup(ctx)) return;
 
+      // grammY >= 1.48 types the bot username as optional; without one a group
+      // mention cannot be matched, so only a reply to the bot opens Q&A.
       const username = this.bot.botInfo.username;
-      const mentioned = text.toLowerCase().includes(`@${username.toLowerCase()}`);
+      const mentioned = username !== undefined && text.toLowerCase().includes(`@${username.toLowerCase()}`);
       const repliedToBot = ctx.message.reply_to_message?.from?.id === this.bot.botInfo.id;
       if (!mentioned && !repliedToBot) return;
 
-      const question = text.replaceAll(new RegExp(`@${username}`, "gi"), "").trim();
+      const question = (username === undefined ? text : text.replaceAll(new RegExp(`@${username}`, "gi"), "")).trim();
       if (question === "") return;
       await this.answer(ctx, question);
     });
