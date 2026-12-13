@@ -52,6 +52,26 @@ const DAY = 24 * HOUR;
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
+/**
+ * `flush()` only turns the event loop once; the engine's post-flight state save
+ * (tmp write + rename on the libuv pool) can still be in flight, and the afterEach
+ * rmdir then races it (ENOTEMPTY on CI). Poll the persisted state until it shows
+ * `count` posts on `platform`, so the rename has landed before the test returns.
+ */
+async function stateShowsPosts(dir: string, platform: Platform, count: number): Promise<void> {
+  const file = join(dir, "theoxenia.json");
+  for (let i = 0; i < 200; i++) {
+    try {
+      const data = JSON.parse(readFileSync(file, "utf8")) as { dailyCounts?: { perPlatform?: Record<string, number> } };
+      if ((data.dailyCounts?.perPlatform?.[platform] ?? 0) >= count) return;
+    } catch {
+      /* not written yet, or mid-rename — poll again */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`theoxenia state never showed ${count} ${platform} post(s)`);
+}
+
 // ---------------------------------------------------------------------------
 // Fakes
 // ---------------------------------------------------------------------------
@@ -334,6 +354,7 @@ describe("banter", () => {
     await flush();
     expect(h.dc.announces).toHaveLength(1);
     expect(h.dc.announces[0]!).toContain("To verify the other side.");
+    await stateShowsPosts(h.dir, "discord", 1);
   });
 
   it("direction alternates: second run sets up on Discord with the Telegram link", async () => {
