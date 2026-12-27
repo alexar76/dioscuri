@@ -3,13 +3,13 @@
 <!-- aicom-readme-badges -->
 <p align="center">
   <a href="https://github.com/alexar76/dioscuri/actions/workflows/ci.yml"><img src="https://github.com/alexar76/dioscuri/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://www.npmjs.com/package/@alexar76/dioscuri"><img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/npm.svg" alt="npm" /></a>
-  <a href="https://github.com/alexar76/dioscuri/releases"><img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/release.svg" alt="Release" /></a>
-  <a href="https://alexar76.github.io/dioscuri/"><img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/pages.svg" alt="Landing" /></a>
-  <img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/node.svg" alt="node >=20" />
-  <img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/typescript.svg" alt="TypeScript strict" />
-  <a href="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/coverage.svg"><img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/coverage.svg" alt="Test coverage" /></a>
-  <a href="https://github.com/alexar76/dioscuri/blob/main/LICENSE"><img src="https://raw.githubusercontent.com/alexar76/dioscuri/refs/heads/main/docs/badges/license.svg" alt="License: MIT" /></a>
+  <a href="https://www.npmjs.com/package/@alexar76/dioscuri"><img src="docs/badges/npm.svg" alt="npm" /></a>
+  <a href="https://github.com/alexar76/dioscuri/releases"><img src="docs/badges/release.svg" alt="Release" /></a>
+  <a href="https://alexar76.github.io/dioscuri/"><img src="docs/badges/pages.svg" alt="Landing" /></a>
+  <img src="docs/badges/node.svg" alt="node >=20" />
+  <img src="docs/badges/typescript.svg" alt="TypeScript strict" />
+  <a href="docs/badges/coverage.svg"><img src="docs/badges/coverage.svg" alt="Test coverage" /></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="License: MIT" /></a>
 </p>
 <!-- /aicom-readme-badges -->
 

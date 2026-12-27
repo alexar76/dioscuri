@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- KERYX can announce a second Atom feed (`KERYX_NUMBERS_FEED_URL`): each entry once, as its title and link.
+
+### Security
+
+- The documentation chunker strips HTML from Markdown in passes that cannot leave a tag behind.
+
 ### Fixed
+
+- Bluesky: an expired session (`ExpiredToken`, `InvalidToken` with status 400) is created again. Every post failed from
+  10 November 2026 until this fix.
 
 - Two state saves that overlap no longer fail. Every atomic write used one temporary file
   per target (`theoxenia.json.tmp`), so when a banter punchline recorded its post while
