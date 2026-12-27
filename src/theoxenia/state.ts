@@ -22,7 +22,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { writeFile, rename } from "node:fs/promises";
+import { writeFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ContentKind, Logger, QueuedTopic } from "../types.js";
@@ -44,11 +44,25 @@ export function atomicWriteJson(file: string, value: unknown): void {
   renameSync(tmp, file);
 }
 
-/** Async version — use on hot paths to avoid blocking the event loop. */
+let tmpSeq = 0;
+
+/**
+ * Async version — use on hot paths to avoid blocking the event loop.
+ *
+ * Each call writes its own tmp sibling. With one shared `<file>.tmp`, two saves that
+ * overlap (a banter punchline recording its post while the next slot saves) both wrote
+ * that name; the first rename moved it away and the second failed with ENOENT, so a
+ * delivered post was logged as failed and its counter was not persisted.
+ */
 export async function atomicWriteJsonAsync(file: string, value: unknown): Promise<void> {
-  const tmp = `${file}.tmp`;
-  await writeFile(tmp, JSON.stringify(value, null, 2), "utf8");
-  await rename(tmp, file);
+  const tmp = `${file}.${process.pid}.${++tmpSeq}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(value, null, 2), "utf8");
+    await rename(tmp, file);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +113,7 @@ function utcDate(ms: number): string {
 export class TheoxeniaState {
   readonly data: TheoxeniaStateData;
   private readonly file: string;
+  private saving: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly dataDir: string,
@@ -126,8 +141,15 @@ export class TheoxeniaState {
   }
 
   /** Non-blocking save for hot paths (every content post). */
+  /**
+   * Saves run one after another, each writing the state as it is when its turn comes:
+   * whichever save finishes last has the newest data, so an older snapshot can never
+   * replace a newer one on disk.
+   */
   async save(): Promise<void> {
-    await atomicWriteJsonAsync(this.file, this.data);
+    const run = this.saving.then(() => atomicWriteJsonAsync(this.file, this.data));
+    this.saving = run.catch(() => undefined);
+    return run;
   }
 
   /** Drop dedup hashes older than the 14-day window. */

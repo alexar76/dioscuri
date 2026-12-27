@@ -583,6 +583,9 @@ async function main(): Promise<void> {
         heroPublisher?.stop();
         blogHerald?.stop();
         numbersHerald?.stop();
+        // stop() cancels timers only. A slot or punchline already under way finishes its
+        // post and its state write first; bounded, because a container stop allows 10 s.
+        await Promise.race([theoxenia.idle(), new Promise((resolve) => setTimeout(resolve, 5_000))]);
         await adapters.telegram?.stop();
         await adapters.discord?.stop();
         await health.close();

@@ -205,6 +205,142 @@ describe("createLlmClient — retries and errors", () => {
   });
 });
 
+describe("createLlmClient — an answer cut at max_tokens", () => {
+  /** What qwen/qwen4-max behind OpenRouter returned on 24 December 2026 with max_tokens 500. */
+  const openaiCutEmpty = () =>
+    new Response(
+      // The router pads a slow answer with blank lines before the JSON body.
+      "\n         \n\n         \n" +
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "length",
+              message: { role: "assistant", content: null, refusal: null, reasoning: "Let me think about the post…" },
+            },
+          ],
+          usage: { completion_tokens: 500, completion_tokens_details: { reasoning_tokens: 500 } },
+        }),
+      { status: 200 },
+    );
+  const openaiCutText = (text: string) =>
+    new Response(
+      JSON.stringify({ choices: [{ finish_reason: "length", message: { role: "assistant", content: text } }] }),
+      { status: 200 },
+    );
+  const sentMaxTokens = (call: { init: RequestInit }) =>
+    (JSON.parse(String(call.init.body)) as { max_tokens: number }).max_tokens;
+  const openai = (overrides: Partial<LlmConfig> = {}) => cfg({ provider: "openai-compatible", ...overrides });
+
+  it("thinking spent the whole budget: asks once more with four times the budget", async () => {
+    const warn = vi.fn();
+    const { fn, calls } = fetchQueue([openaiCutEmpty(), openaiOk("the post")]);
+    const client = createLlmClient(openai(), { ...log, warn }, { fetchFn: fn });
+
+    await expect(client.chat({ ...ask, maxTokens: 500 })).resolves.toBe("the post");
+    expect(calls.map(sentMaxTokens)).toEqual([500, 2000]);
+    expect(warn).toHaveBeenCalledWith(
+      "llm answer cut at max_tokens, asking again with a larger budget",
+      { provider: "openai-compatible", maxTokens: 500, next: 2000, hadText: false },
+    );
+  });
+
+  it("a JSON answer cut mid-string is asked for again instead of reaching the parser", async () => {
+    const whole = '{"question":"Which check first?","options":["a","b","c","d"]}';
+    const { fn, calls } = fetchQueue([openaiCutText('{"question":"Which check fi'), openaiOk(whole)]);
+    const client = createLlmClient(openai(), log, { fetchFn: fn });
+
+    await expect(client.chat({ ...ask, json: true, maxTokens: 300 })).resolves.toBe(whole);
+    expect(calls.map(sentMaxTokens)).toEqual([300, 1200]);
+  });
+
+  it("still nothing after the wider ask: one clear error, no third request", async () => {
+    const { fn, calls } = fetchQueue([openaiCutEmpty(), openaiCutEmpty()]);
+    const client = createLlmClient(openai(), log, { fetchFn: fn });
+
+    await expect(client.chat({ ...ask, maxTokens: 500 })).rejects.toThrow(
+      "openai-compatible answer cut at max_tokens=2000 before any text",
+    );
+    expect(calls).toHaveLength(2);
+  });
+
+  it("still cut after the wider ask but with text: returns what there is", async () => {
+    const { fn, calls } = fetchQueue([openaiCutText("a long"), openaiCutText("a long answer that still")]);
+    const client = createLlmClient(openai(), log, { fetchFn: fn });
+
+    await expect(client.chat({ ...ask, maxTokens: 500 })).resolves.toBe("a long answer that still");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("anthropic: stop_reason max_tokens widens the default 1024 to the ceiling", async () => {
+    const cutAnthropic = new Response(
+      JSON.stringify({ stop_reason: "max_tokens", content: [{ type: "text", text: "half an ans" }] }),
+      { status: 200 },
+    );
+    const { fn, calls } = fetchQueue([cutAnthropic, anthropicOk("the whole answer")]);
+    const client = createLlmClient(cfg(), log, { fetchFn: fn });
+
+    await expect(client.chat(ask)).resolves.toBe("the whole answer");
+    expect(calls.map(sentMaxTokens)).toEqual([1024, 4096]);
+  });
+
+  it("a budget already at the ceiling is not asked for again", async () => {
+    const { fn, calls } = fetchQueue([openaiCutText("cut at the ceiling")]);
+    const client = createLlmClient(openai(), log, { fetchFn: fn });
+
+    await expect(client.chat({ ...ask, maxTokens: 4096 })).resolves.toBe("cut at the ceiling");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("the wider ask is the same chat(): one unit of the daily budget, error retries stay whole", async () => {
+    const { fn, calls } = fetchQueue([
+      openaiCutEmpty(),
+      new Response("busy", { status: 503 }),
+      new Response("busy", { status: 503 }),
+      openaiOk("third time"),
+    ]);
+    const client = createLlmClient(openai(), log, { fetchFn: fn, maxCallsPerDay: 1 });
+
+    await expect(client.chat({ ...ask, maxTokens: 500 })).resolves.toBe("third time");
+    expect(calls.map(sentMaxTokens)).toEqual([500, 2000, 2000, 2000]);
+    await expect(client.chat(ask)).rejects.toBeInstanceOf(LlmBudgetError);
+  });
+
+  it("the wider ask runs under twice the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let second: AbortSignal | undefined;
+      let n = 0;
+      const fn: typeof fetch = (_input, init) => {
+        n++;
+        if (n === 1) return Promise.resolve(openaiCutEmpty());
+        second = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          second!.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      };
+      const client = createLlmClient(openai({ timeoutMs: 1000 }), log, { fetchFn: fn });
+      const pending = client.chat({ ...ask, maxTokens: 500 });
+      pending.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(second?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(second?.aborted).toBe(true);
+      await vi.runAllTimersAsync();
+      await expect(pending).rejects.toBeInstanceOf(LlmError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a malformed body is quoted from its first non-blank character", async () => {
+    const { fn } = fetchQueue([new Response('\n      \n\n{"nope":true}', { status: 200 })]);
+    const client = createLlmClient(openai(), log, { fetchFn: fn });
+
+    await expect(client.chat(ask)).rejects.toThrow('malformed openai-compatible response: {"nope":true}');
+  });
+});
+
 describe("createLlmClient — daily budget", () => {
   it("throws LlmBudgetError after N calls and resets on UTC date change", async () => {
     let t = Date.UTC(2026, 0, 1, 12, 0, 0);

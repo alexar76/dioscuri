@@ -6,7 +6,7 @@
  * fallback, digest recency filter, postGuard hardening, English-only output.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,7 +15,7 @@ import { resolveDemoForTopic } from "../src/mnemosyne/demo-urls.js";
 import { createScreenshotProvider } from "../src/images/screenshots.js";
 import { makeFakeQcPng } from "./helpers/fake-png.js";
 import { postGuard } from "../src/theoxenia/generator.js";
-import { topicHash } from "../src/theoxenia/state.js";
+import { TheoxeniaState, atomicWriteJsonAsync, topicHash } from "../src/theoxenia/state.js";
 import type {
   CanonDiscordPost,
   ChannelAdapter,
@@ -200,8 +200,12 @@ interface Harness {
 }
 
 const dirs: string[] = [];
-afterEach(() => {
-  // maxRetries: a write the test started can still land while the tree is removed (ENOTEMPTY on CI).
+const engines: Theoxenia[] = [];
+afterEach(async () => {
+  // A test that fires a timer by hand starts work nobody awaits (a punchline, a slot run).
+  // Its state write used to land while the tree was being removed: ENOTEMPTY on CI, last on
+  // 2026-12-23, retries or not. Wait until every engine is idle, then remove.
+  await Promise.all(engines.splice(0).map((e) => e.idle()));
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
@@ -248,6 +252,7 @@ function harness(opts: {
     clearTimeoutFn: timers.clearTimeoutFn,
     ...opts.overrides,
   });
+  engines.push(engine);
   return { engine, tg, dc, timers, llmCalls, dir };
 }
 
@@ -785,5 +790,69 @@ describe("banter memes", () => {
 
     expect(m.prompts).toHaveLength(0);
     expect(h.tg.announces).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// State writes that overlap, and work nobody awaits
+// ---------------------------------------------------------------------------
+
+describe("state persistence", () => {
+  it("overlapping saves all succeed, leave no temporary file, and the newest data is on disk", async () => {
+    const dir = makeDir();
+    const state = new TheoxeniaState(dir, log, () => NOW);
+    const saves: Promise<void>[] = [];
+    for (let i = 1; i <= 25; i++) {
+      state.bumpToday("discord");
+      saves.push(state.save());
+    }
+    // With one shared `<file>.tmp` the second rename failed with ENOENT.
+    const results = await Promise.allSettled(saves);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(0);
+    expect(readdirSync(dir).sort()).toEqual(["theoxenia.json"]);
+    const onDisk = JSON.parse(readFileSync(join(dir, "theoxenia.json"), "utf8")) as {
+      dailyCounts: { perPlatform: Record<string, number> };
+    };
+    expect(onDisk.dailyCounts.perPlatform.discord).toBe(25);
+  });
+
+  it("two writers of one file do not take each other's temporary file", async () => {
+    const dir = makeDir();
+    const file = join(dir, "shared.json");
+    const results = await Promise.allSettled(
+      Array.from({ length: 25 }, (_, i) => atomicWriteJsonAsync(file, { n: i })),
+    );
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(0);
+    expect(readdirSync(dir)).toEqual(["shared.json"]);
+    expect(typeof (JSON.parse(readFileSync(file, "utf8")) as { n: number }).n).toBe("number");
+  });
+
+  it("a failed write removes its temporary file and the next save still works", async () => {
+    const dir = makeDir();
+    const state = new TheoxeniaState(dir, log, () => NOW);
+    await expect(atomicWriteJsonAsync(join(dir, "missing-folder", "x.json"), {})).rejects.toThrow();
+    state.bumpToday("telegram");
+    await state.save();
+    expect(readdirSync(dir).sort()).toEqual(["theoxenia.json"]);
+  });
+
+  it("idle() resolves only after a hand-fired punchline is sent and recorded", async () => {
+    const h = harness({ llmReply: BANTER_JSON });
+    await h.engine.runSlotNow("banter");
+    h.timers.scheduled[0]!.fn();
+    // No flush, no polling: idle() is the whole wait.
+    await h.engine.idle();
+    expect(h.dc.announces).toHaveLength(1);
+    const onDisk = JSON.parse(readFileSync(join(h.dir, "theoxenia.json"), "utf8")) as {
+      dailyCounts: { perPlatform: Record<string, number> };
+    };
+    expect(onDisk.dailyCounts.perPlatform.discord).toBe(1);
+    expect(readdirSync(h.dir).filter((f) => f.endsWith(".tmp"))).toHaveLength(0);
+  });
+
+  it("idle() resolves at once when nothing is running", async () => {
+    const h = harness();
+    await h.engine.idle();
+    expect(h.tg.announces).toHaveLength(0);
   });
 });

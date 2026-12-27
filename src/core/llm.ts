@@ -8,6 +8,9 @@
  *    backoff 500ms * 2^n plus jitter;
  *  - non-retryable HTTP (400/401/403/...) → LlmError immediately with the
  *    status and a body excerpt trimmed to 200 chars;
+ *  - an answer the provider cut at max_tokens is asked for once more with four
+ *    times the budget (ceiling 4096) and twice the deadline: a reasoning model
+ *    counts its thinking against max_tokens and can spend all of it there;
  *  - a daily UTC call budget (cost guard) → LlmBudgetError once spent, reset
  *    on date change through the injected clock;
  *  - the API key is NEVER logged and is scrubbed from every error message,
@@ -28,6 +31,16 @@ const JITTER_MS = 250;
 /** Max chars of a provider response body quoted into an error message. */
 const BODY_EXCERPT_CHARS = 200;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+/**
+ * A cut answer is asked for once more with this many times the token budget, up
+ * to the ceiling. Measured on 24 December 2026 with qwen/qwen4-max behind
+ * OpenRouter: 180-535 thinking tokens before a 330-token post, so max_tokens 500
+ * came back with `content: null` or a post cut mid-sentence.
+ */
+const CUT_BUDGET_FACTOR = 4;
+const CUT_BUDGET_CEILING = 4096;
+/** The wider ask may run this many times the configured deadline. */
+const CUT_TIMEOUT_FACTOR = 2;
 
 /** Fetch exposes decoded bytes. Refuse a provider body before JSON/schema parsing. */
 async function readResponseBody(response: Response): Promise<string> {
@@ -115,6 +128,16 @@ function extractText(provider: LlmConfig["provider"], parsed: unknown): string |
   return extractTrailingJson(reasoning) ?? reasoning;
 }
 
+/** True when the provider says it stopped because max_tokens ran out. */
+function wasCut(provider: LlmConfig["provider"], parsed: unknown): boolean {
+  if (typeof parsed !== "object" || parsed === null) return false;
+  const obj = parsed as Record<string, unknown>;
+  if (provider === "anthropic") return obj["stop_reason"] === "max_tokens";
+  const choices = obj["choices"];
+  if (!Array.isArray(choices) || choices.length === 0) return false;
+  return (choices[0] as Record<string, unknown> | undefined)?.["finish_reason"] === "length";
+}
+
 export function createLlmClient(cfg: LlmConfig, log: Logger, opts: LlmClientOpts = {}): LlmClient {
   const fetchFn = opts.fetchFn ?? fetch;
   const now = opts.now ?? Date.now;
@@ -142,8 +165,10 @@ export function createLlmClient(cfg: LlmConfig, log: Logger, opts: LlmClientOpts
     return cfg.apiKey === "" ? s : s.split(cfg.apiKey).join("[redacted]");
   }
 
-  function buildRequest(o: ChatOptions): { url: string; headers: Record<string, string>; body: string } {
-    const maxTokens = o.maxTokens ?? 1024;
+  function buildRequest(
+    o: ChatOptions,
+    maxTokens: number,
+  ): { url: string; headers: Record<string, string>; body: string } {
     const system = o.json ? `${o.system}\n${JSON_MODE_SUFFIX}` : o.system;
     if (cfg.provider === "anthropic") {
       return {
@@ -182,7 +207,11 @@ export function createLlmClient(cfg: LlmConfig, log: Logger, opts: LlmClientOpts
   return {
     async chat(o: ChatOptions): Promise<string> {
       takeBudget();
-      const req = buildRequest(o);
+      let maxTokens = o.maxTokens ?? 1024;
+      let timeoutMs = cfg.timeoutMs;
+      let req = buildRequest(o, maxTokens);
+      /** The wider ask happens once per chat() and is not one of the error retries. */
+      let widened = false;
       let lastErr: LlmError | null = null;
 
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -191,7 +220,7 @@ export function createLlmClient(cfg: LlmConfig, log: Logger, opts: LlmClientOpts
         }
         try {
           const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs);
+          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
           let res: Response;
           let bodyText: string;
           try {
@@ -210,14 +239,35 @@ export function createLlmClient(cfg: LlmConfig, log: Logger, opts: LlmClientOpts
 
           if (res.ok) {
             let text: string | undefined;
+            let cut = false;
             try {
-              text = extractText(cfg.provider, JSON.parse(bodyText));
+              const parsed: unknown = JSON.parse(bodyText);
+              cut = wasCut(cfg.provider, parsed);
+              text = extractText(cfg.provider, parsed);
             } catch {
               text = undefined;
             }
+            if (cut && !widened && maxTokens < CUT_BUDGET_CEILING) {
+              widened = true;
+              const next = Math.min(maxTokens * CUT_BUDGET_FACTOR, CUT_BUDGET_CEILING);
+              log.warn("llm answer cut at max_tokens, asking again with a larger budget", {
+                provider: cfg.provider,
+                maxTokens,
+                next,
+                hadText: text !== undefined,
+              });
+              maxTokens = next;
+              timeoutMs = cfg.timeoutMs * CUT_TIMEOUT_FACTOR;
+              req = buildRequest(o, maxTokens);
+              attempt--; // not an error retry: the three attempts stay whole
+              continue;
+            }
             if (text === undefined) {
               throw new LlmError(
-                `malformed ${cfg.provider} response: ${redact(bodyText).slice(0, BODY_EXCERPT_CHARS)}`,
+                cut
+                  ? `${cfg.provider} answer cut at max_tokens=${maxTokens} before any text`
+                  : // Providers behind a router pad a slow answer with blank lines; quote what follows them.
+                    `malformed ${cfg.provider} response: ${redact(bodyText).trimStart().slice(0, BODY_EXCERPT_CHARS)}`,
               );
             }
             return text;

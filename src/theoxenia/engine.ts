@@ -136,6 +136,8 @@ export class Theoxenia implements ContentEngine {
   private readonly clearTimeoutFn: ClearFn;
   private mainTimer: unknown = null;
   private readonly pendingTimers = new Set<unknown>();
+  /** Work started from a timer callback that nothing awaits (a slot run, a punchline). */
+  private readonly background = new Set<Promise<void>>();
   private started = false;
 
   constructor(private readonly opts: TheoxeniaOpts) {
@@ -171,6 +173,27 @@ export class Theoxenia implements ContentEngine {
     this.pendingTimers.clear();
   }
 
+  /**
+   * Resolves when no timer-started work is running: its posts are sent and its state is
+   * on disk. stop() only cancels timers; a slot or punchline already under way keeps
+   * writing to dataDir, so a caller that is about to exit or to remove dataDir waits here.
+   */
+  async idle(): Promise<void> {
+    while (this.background.size > 0) {
+      await Promise.allSettled([...this.background]);
+    }
+  }
+
+  private track(work: Promise<void>): void {
+    const tracked = work.catch((err: unknown) => {
+      this.log.error("theoxenia background work failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    this.background.add(tracked);
+    void tracked.finally(() => this.background.delete(tracked));
+  }
+
   /** Scheduled path: respects quiet hours AND daily caps. Errors are caught. */
   async runSlot(kind: ContentKind): Promise<void> {
     await this.execute(kind, false);
@@ -204,11 +227,13 @@ export class Theoxenia implements ContentEngine {
     });
     this.mainTimer = this.setTimeoutFn(() => {
       this.mainTimer = null;
-      void (async () => {
-        for (const kind of kindsAtBest) {
-          await this.runSlot(kind);
-        }
-      })().finally(() => this.scheduleNext());
+      this.track(
+        (async () => {
+          for (const kind of kindsAtBest) {
+            await this.runSlot(kind);
+          }
+        })().finally(() => this.scheduleNext()),
+      );
     }, delay);
   }
 
@@ -457,7 +482,7 @@ export class Theoxenia implements ContentEngine {
 
     const timer = this.setTimeoutFn(() => {
       this.pendingTimers.delete(timer);
-      void this.deliverPunchline(adapterB, platformB, joke.punchline);
+      this.track(this.deliverPunchline(adapterB, platformB, joke.punchline));
     }, PUNCHLINE_DELAY_MS);
     this.pendingTimers.add(timer);
   }

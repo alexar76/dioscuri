@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Two state saves that overlap no longer fail. Every atomic write used one temporary file
+  per target (`theoxenia.json.tmp`), so when a banter punchline recorded its post while
+  another slot was saving, the second rename failed with ENOENT: the post was delivered,
+  logged as failed, and its daily counter was not persisted. Each write now has its own
+  temporary file and removes it on failure; saves of the content state run one after
+  another. The same writer serves the community store and the bulletin state.
+- The content engine tracks the work its timers start (a scheduled slot, a punchline) and
+  `idle()` waits for it. Shutdown waits up to 5 s for it, so a post in progress is sent
+  and recorded before the adapters close. The engine test waits the same way before it
+  removes its folder; that write landing during removal was the `ENOTEMPTY` failure of
+  the CI run of 2026-12-23.
+- An answer the provider cut at `max_tokens` is asked for once more with four times the
+  budget (ceiling 4096) and twice the deadline, inside the same `chat()` and the same
+  unit of the daily budget. A reasoning model counts its thinking against `max_tokens`:
+  with `qwen/qwen4-max` behind OpenRouter the 500-token spotlight budget came back with
+  `content: null` ("malformed openai-compatible response") or with a post or a JSON
+  answer cut mid-sentence, and 20 scheduled posts were skipped between 5 and
+  24 December 2026. If the wider answer is still empty the error says so
+  ("answer cut at max_tokens=N before any text").
+- The excerpt in a "malformed response" error starts at the body's first non-blank
+  character: a router pads a slow answer with blank lines, which used to fill the excerpt.
+
 ## [0.2.0] - 2026-11-03
 
 ### Security
