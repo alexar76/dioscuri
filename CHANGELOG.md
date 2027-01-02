@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- discord.js 14.27.0 → 14.29.0 (minor; additive Discord API helpers and bug fixes).
+- GitHub Release workflow pin: `softprops/action-gh-release` 3.0.6 → 3.1.1.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
